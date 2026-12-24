@@ -3,6 +3,7 @@ const state = {
   deleteMode: "trash",
   timerEnabled: true,
   tempDir: "",
+  highlightPaths: [],
 };
 
 const loginScreen = document.getElementById("login-screen");
@@ -67,7 +68,8 @@ function renderFiles() {
   fileEmpty.hidden = state.files.length > 0;
   for (const file of state.files) {
     const item = document.createElement("li");
-    item.className = "file-card";
+    item.className = state.highlightPaths.includes(file.path) ? "file-card highlight" : "file-card";
+    item.dataset.path = file.path;
     item.innerHTML = `
       <div>
         <p class="file-name"></p>
@@ -176,19 +178,70 @@ function askPermanentDelete() {
   });
 }
 
+const uploadProgress = document.getElementById("upload-progress");
+const uploadProgressBar = document.getElementById("upload-progressbar");
+const uploadProgressFill = document.getElementById("upload-progress-fill");
+
+function setUploadProgress(percent, message, indeterminate = false) {
+  uploadProgress.hidden = false;
+  uploadProgressBar.classList.toggle("indeterminate", indeterminate);
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  uploadProgressBar.setAttribute("aria-valuenow", String(value));
+  uploadProgressFill.style.width = indeterminate ? "40%" : `${value}%`;
+  uploadStatus.textContent = message;
+}
+
+function uploadWithProgress(formData) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        setUploadProgress((event.loaded / event.total) * 100, `Uploading ${Math.round((event.loaded / event.total) * 100)}%`);
+      } else {
+        setUploadProgress(0, "Uploading...", true);
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status === 401) {
+        showLogin();
+        reject(new Error("password required"));
+        return;
+      }
+      try {
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, payload: JSON.parse(xhr.responseText || "{}") });
+      } catch (err) {
+        reject(err);
+      }
+    });
+    xhr.addEventListener("error", () => reject(new Error("Upload failed.")));
+    xhr.send(formData);
+  });
+}
+
 async function uploadFiles(fileListLike) {
   const files = Array.from(fileListLike || []);
   if (!files.length) return;
   const body = new FormData();
   files.forEach((file) => body.append("files", file, file.name));
-  uploadStatus.textContent = `Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`;
-  const response = await api("/api/upload", { method: "POST", body });
-  const payload = await response.json();
-  if (payload.ok) {
-    uploadStatus.textContent = `Added ${payload.saved.length} file${payload.saved.length === 1 ? "" : "s"}.`;
+  setUploadProgress(0, `Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
+  const { ok, payload } = await uploadWithProgress(body);
+  if (ok && payload.ok) {
+    setUploadProgress(100, "Upload complete.");
+    state.highlightPaths = payload.saved || [];
     await loadFiles();
+    location.hash = "#/explorer";
+    showView();
+    const highlighted = fileList.querySelector(".file-card.highlight");
+    if (highlighted) highlighted.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    window.setTimeout(() => {
+      state.highlightPaths = [];
+      document.querySelectorAll(".file-card.highlight").forEach((card) => card.classList.remove("highlight"));
+    }, 4000);
+    uploadProgress.hidden = true;
   } else {
-    uploadStatus.textContent = payload.message || "Upload failed.";
+    setUploadProgress(0, payload.message || "Upload failed.");
   }
 }
 
@@ -336,7 +389,7 @@ dropzone.addEventListener("drop", (event) => {
   event.preventDefault();
   dropzone.classList.remove("dragover");
   uploadFiles(event.dataTransfer.files).catch((err) => {
-    uploadStatus.textContent = err.message;
+    setUploadProgress(0, err.message);
   });
 });
 dropzone.addEventListener("keydown", (event) => {
@@ -347,7 +400,7 @@ dropzone.addEventListener("keydown", (event) => {
 });
 fileInput.addEventListener("change", () => {
   uploadFiles(fileInput.files).catch((err) => {
-    uploadStatus.textContent = err.message;
+    setUploadProgress(0, err.message);
   });
   fileInput.value = "";
 });
