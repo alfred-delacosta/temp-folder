@@ -31,7 +31,7 @@ Read from `.env` or `settings.config`. If both set the same key, `.env` wins.
 - `DATA_DIR`
 - `PASSWORD` (optional)
 
-Timer length and deletion mode are changed in Settings and saved under `DATA_DIR`. A password saved in Settings overrides the config file until it is cleared.
+Timer length, deletion mode, and the managed folder are changed in Settings and saved under `DATA_DIR`. A password saved in Settings overrides the config file until it is cleared. The folder is chosen with Browse rather than typed.
 
 ## Timer and deletion
 
@@ -46,7 +46,7 @@ Timer length and deletion mode are changed in Settings and saved under `DATA_DIR
 
 1. Upload: custom dropzone and file picker.
 2. Explorer: live file list, countdown, Delete, Open, Open in folder, Download.
-3. Settings: timer, trash versus permanent delete, optional password, host, port, and folder path.
+3. Settings: timer, trash versus permanent delete, optional password, host, port, and a Browse control for the temp folder.
 
 Open and Open in folder run on the host computer. Download works from a phone or tablet.
 

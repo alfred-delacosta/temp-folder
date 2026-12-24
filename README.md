@@ -39,13 +39,13 @@ Copy `.env.example` to `.env`, or copy `settings.config.example` to `settings.co
 | `DATA_DIR` | Index and saved settings, kept outside the temp folder | `./data` |
 | `PASSWORD` | Optional. Empty means no login. | empty |
 
-Timer length and trash versus permanent delete are set on the Settings screen.
+Timer length, trash versus permanent delete, and the managed folder are set on the Settings screen. Use Browse to choose the folder.
 
 ## Screens
 
 - **Upload.** Drop files or choose them. They land in the temp folder and start their timer.
 - **Explorer.** See every file, its countdown, and the actions Delete, Open, Open in folder, and Download.
-- **Settings.** Set the timer, deletion mode, and optional password.
+- **Settings.** Set the timer, deletion mode, optional password, and temp folder with Browse.
 
 Open and Open in folder run on the computer hosting the app. From a phone, use Download to get the file.
 
