@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" class="wa-theme-default">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Temp Folder</title>
+    <link rel="stylesheet" href="/vendor/webawesome/styles/webawesome.css" />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/vendor/webawesome/webawesome.loader.js"></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div id="login-screen" class="login-screen" hidden>
+      <form id="login-form" class="login-card">
+        <p class="eyebrow">Temp Folder</p>
+        <h1>Sign in</h1>
+        <p>This folder is protected. Enter the password to continue.</p>
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+        <p id="login-error" class="error-text" hidden></p>
+        <button class="btn btn-primary" type="submit">Sign in</button>
+      </form>
+    </div>
+
+    <div id="app-shell" class="app-shell" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div>
+            <p class="eyebrow">Temp Folder</p>
+            <strong>File hold</strong>
+          </div>
+        </div>
+        <nav class="top-nav" aria-label="Primary">
+          <a href="#/upload" data-nav="upload">Upload</a>
+          <a href="#/explorer" data-nav="explorer">Explorer</a>
+          <a href="#/settings" data-nav="settings">Settings</a>
+        </nav>
+        <button id="theme-toggle" class="btn btn-ghost" type="button">Theme</button>
+      </header>
+
+      <main id="main">
+        <section id="view-upload" class="view" hidden>
+          <div class="view-head">
+            <h1>Upload</h1>
+            <p>Drop files here or choose them. They land in the temp folder and start their timer.</p>
+          </div>
+          <div id="dropzone" class="dropzone" tabindex="0">
+            <p class="dropzone-title">Drop files to add them</p>
+            <p>or</p>
+            <label class="btn btn-primary" for="file-input">Choose files</label>
+            <input id="file-input" type="file" multiple hidden />
+          </div>
+          <p id="upload-status" class="status-text" role="status"></p>
+        </section>
+
+        <section id="view-explorer" class="view" hidden>
+          <div class="view-head">
+            <h1>Explorer</h1>
+            <p>Files added here or copied into the folder show up automatically.</p>
+          </div>
+          <div id="file-empty" class="empty-state" hidden>
+            <h2>No files yet</h2>
+            <p>Upload a file or copy one into the temp folder.</p>
+            <a class="btn btn-primary" href="#/upload">Go to upload</a>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </section>
+
+        <section id="view-settings" class="view" hidden>
+          <div class="view-head">
+            <h1>Settings</h1>
+            <p>The timer applies to every file from the time it entered the folder.</p>
+          </div>
+          <form id="settings-form" class="settings-form">
+            <label class="switch-row">
+              <input id="timer-enabled" type="checkbox" />
+              <span>Delete files after a timer</span>
+            </label>
+            <label for="timer-amount">Timer length</label>
+            <div class="timer-row">
+              <input id="timer-amount" type="number" min="1" step="1" value="24" />
+              <select id="timer-unit">
+                <option value="60">Minutes</option>
+                <option value="3600" selected>Hours</option>
+                <option value="86400">Days</option>
+              </select>
+            </div>
+            <fieldset>
+              <legend>Deletion type</legend>
+              <label><input type="radio" name="delete-mode" value="trash" checked /> Move to system trash</label>
+              <label><input type="radio" name="delete-mode" value="permanent" /> Delete permanently</label>
+            </fieldset>
+            <label for="settings-password">Password</label>
+            <input id="settings-password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current password" />
+            <label class="switch-row">
+              <input id="clear-password" type="checkbox" />
+              <span>Clear the password and leave the app open</span>
+            </label>
+            <dl class="meta-list">
+              <div><dt>Host</dt><dd id="meta-host"></dd></div>
+              <div><dt>Port</dt><dd id="meta-port"></dd></div>
+              <div><dt>Folder</dt><dd id="meta-folder"></dd></div>
+            </dl>
+            <button class="btn btn-primary" type="submit">Save settings</button>
+            <p id="settings-status" class="status-text" role="status"></p>
+          </form>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p id="copyright"></p>
+      </footer>
+
+      <nav class="bottom-nav" aria-label="Primary">
+        <a href="#/upload" data-nav="upload">Upload</a>
+        <a href="#/explorer" data-nav="explorer">Explorer</a>
+        <a href="#/settings" data-nav="settings">Settings</a>
+      </nav>
+    </div>
+
+    <dialog id="confirm-dialog">
+      <form method="dialog" class="dialog-card">
+        <h2>Delete permanently?</h2>
+        <p>This file will be removed and cannot be restored from the trash.</p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel">Cancel</button>
+          <button class="btn btn-danger" value="confirm">Delete</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
