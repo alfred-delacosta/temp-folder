@@ -3,6 +3,7 @@ pub mod auth;
 pub mod clock;
 pub mod config;
 pub mod deleter;
+pub mod folders;
 pub mod index;
 pub mod opener;
 pub mod paths;

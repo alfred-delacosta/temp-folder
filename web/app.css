@@ -134,7 +134,7 @@ body { min-height: 100dvh; }
 .login-card,
 .settings-form,
 .dialog-card {
-  width: min(100%, 420px);
+  width: min(100%, 520px);
   padding: var(--space-5);
   display: grid;
   gap: var(--space-3);
@@ -257,7 +257,11 @@ main { padding: var(--space-5) var(--space-4) var(--space-6); }
 .btn-danger { background: var(--color-error); border-color: var(--color-error); color: #fff; }
 .btn-ghost { background: transparent; }
 
-input, select {
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input:not([type]),
+select {
   min-height: 44px;
   border: 1px solid var(--color-border-control);
   border-radius: var(--radius-control);
@@ -266,8 +270,69 @@ input, select {
   padding: 0 var(--space-3);
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--color-primary);
+  flex: 0 0 auto;
+}
+
 .timer-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-.switch-row, fieldset label { display: flex; gap: var(--space-2); align-items: center; min-height: 44px; }
+.switch-row, fieldset label {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+.folder-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+.folder-path {
+  margin: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  overflow-wrap: anywhere;
+}
+.folder-browser {
+  width: min(100vw - 32px, 520px);
+  max-height: min(80dvh, 640px);
+  display: grid;
+  gap: var(--space-3);
+}
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  max-height: 320px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+}
+.folder-list button {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  border-bottom: 1px solid var(--color-line);
+  border-radius: 0;
+  background: transparent;
+}
 fieldset { border: 1px solid var(--color-line); border-radius: var(--radius-card); padding: var(--space-3); display: grid; gap: var(--space-2); }
 .meta-list { margin: 0; display: grid; gap: var(--space-2); }
 .meta-list div { display: grid; gap: 2px; }

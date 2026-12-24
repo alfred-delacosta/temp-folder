@@ -41,7 +41,7 @@ mod tests {
             timer_enabled: true,
             timer_seconds: 50,
             delete_mode: DeleteMode::Permanent,
-            password_override: None,
+            ..SavedSettings::default()
         };
         let due = due_files(&index, &settings, 70);
         assert_eq!(
@@ -61,7 +61,7 @@ mod tests {
             timer_enabled: false,
             timer_seconds: 1,
             delete_mode: DeleteMode::Trash,
-            password_override: None,
+            ..SavedSettings::default()
         };
         assert!(due_files(&index, &settings, 1_000).is_empty());
     }

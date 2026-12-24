@@ -2,6 +2,7 @@ const state = {
   files: [],
   deleteMode: "trash",
   timerEnabled: true,
+  tempDir: "",
 };
 
 const loginScreen = document.getElementById("login-screen");
@@ -145,6 +146,7 @@ async function loadSettings() {
   document.getElementById("meta-host").textContent = payload.host;
   document.getElementById("meta-port").textContent = String(payload.port);
   document.getElementById("meta-folder").textContent = payload.temp_dir;
+  state.tempDir = payload.temp_dir;
 }
 
 async function postPath(url, path) {
@@ -250,13 +252,77 @@ document.getElementById("settings-form").addEventListener("submit", async (event
     delete_mode: document.querySelector("input[name='delete-mode']:checked").value,
     password: document.getElementById("settings-password").value,
     clear_password: document.getElementById("clear-password").checked,
+    temp_dir: state.tempDir,
   };
   const response = await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
   const payload = await response.json();
   settingsStatus.textContent = payload.timer_seconds ? "Settings saved." : (payload.message || "Could not save settings.");
   document.getElementById("settings-password").value = "";
   document.getElementById("clear-password").checked = false;
+  if (payload.temp_dir) {
+    state.tempDir = payload.temp_dir;
+    document.getElementById("meta-folder").textContent = payload.temp_dir;
+  }
   await loadFiles();
+});
+
+const folderDialog = document.getElementById("folder-dialog");
+const folderList = document.getElementById("folder-list");
+const folderCurrent = document.getElementById("folder-current");
+const folderStatus = document.getElementById("folder-status");
+let browsePath = "";
+
+async function loadFolderListing(path) {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  const response = await api(`/api/folders${query}`);
+  const payload = await response.json();
+  if (!response.ok) {
+    folderStatus.textContent = payload.message || "Could not open that folder.";
+    return;
+  }
+  browsePath = payload.path || "";
+  folderCurrent.textContent = browsePath || "Choose a drive or root folder";
+  folderList.innerHTML = "";
+  folderStatus.textContent = payload.entries.length ? "" : "No folders here.";
+  for (const entry of payload.entries) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = entry.name;
+    button.addEventListener("click", () => loadFolderListing(entry.path).catch((err) => {
+      folderStatus.textContent = err.message;
+    }));
+    item.append(button);
+    folderList.append(item);
+  }
+  document.getElementById("folder-select").disabled = !browsePath;
+}
+
+document.getElementById("browse-folder").addEventListener("click", async () => {
+  folderStatus.textContent = "";
+  folderDialog.showModal();
+  await loadFolderListing(state.tempDir || "");
+});
+
+document.getElementById("folder-up").addEventListener("click", async () => {
+  if (!browsePath) return;
+  const response = await api(`/api/folders?path=${encodeURIComponent(browsePath)}`);
+  const payload = await response.json();
+  await loadFolderListing(payload.parent || "");
+});
+
+document.getElementById("folder-roots").addEventListener("click", () => {
+  loadFolderListing("").catch((err) => {
+    folderStatus.textContent = err.message;
+  });
+});
+
+document.getElementById("folder-select").addEventListener("click", () => {
+  if (!browsePath) return;
+  state.tempDir = browsePath;
+  document.getElementById("meta-folder").textContent = browsePath;
+  folderDialog.close();
+  settingsStatus.textContent = "Folder selected. Save settings to apply it.";
 });
 
 const dropzone = document.getElementById("dropzone");

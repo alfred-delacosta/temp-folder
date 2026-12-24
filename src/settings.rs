@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_TIMER_SECONDS: u64 = 24 * 60 * 60;
 
@@ -30,6 +30,9 @@ pub struct SavedSettings {
     /// An empty string means the password was cleared.
     #[serde(default)]
     pub password_override: Option<String>,
+    /// When present, this folder overrides `TEMP_DIR` from config.
+    #[serde(default)]
+    pub temp_dir: Option<String>,
 }
 
 impl Default for SavedSettings {
@@ -39,6 +42,7 @@ impl Default for SavedSettings {
             timer_seconds: DEFAULT_TIMER_SECONDS,
             delete_mode: DeleteMode::Trash,
             password_override: None,
+            temp_dir: None,
         }
     }
 }
@@ -66,6 +70,16 @@ pub fn save_saved(path: &Path, settings: &SavedSettings) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
     fs::write(path, text).map_err(|err| err.to_string())
+}
+
+pub fn effective_temp_dir(config_dir: &Path, saved: &SavedSettings) -> PathBuf {
+    saved
+        .temp_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir.to_path_buf())
 }
 
 pub fn effective_password(config_password: &str, saved: &SavedSettings) -> Option<String> {
@@ -125,6 +139,19 @@ mod tests {
     }
 
     #[test]
+    fn saved_temp_dir_overrides_config() {
+        let mut saved = SavedSettings::default();
+        let config_dir = Path::new("C:\\from-config");
+        assert_eq!(effective_temp_dir(config_dir, &saved), config_dir);
+
+        saved.temp_dir = Some("C:\\from-settings".into());
+        assert_eq!(
+            effective_temp_dir(config_dir, &saved),
+            PathBuf::from("C:\\from-settings")
+        );
+    }
+
+    #[test]
     fn empty_config_password_means_no_password() {
         let saved = SavedSettings::default();
         assert_eq!(effective_password("", &saved), None);
@@ -142,6 +169,7 @@ mod tests {
             timer_seconds: 90,
             delete_mode: DeleteMode::Permanent,
             password_override: Some("secret".into()),
+            temp_dir: Some("C:\\managed".into()),
         };
         save_saved(&path, &settings).unwrap();
         assert_eq!(load_saved(&path), settings);

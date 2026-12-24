@@ -3,12 +3,13 @@ use crate::auth::{password_matches, password_required};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{load, AppConfig};
 use crate::deleter::{Deleter, OsDeleter};
+use crate::folders::{list_folder, validate_folder};
 use crate::index::{load_index, save_index, FileIndex};
 use crate::opener::{Opener, OsOpener};
 use crate::paths::normalize_relative;
 use crate::scan::list_relative_files;
 use crate::settings::{
-    effective_password, load_saved, save_saved, DeleteMode, SavedSettings,
+    effective_password, effective_temp_dir, load_saved, save_saved, DeleteMode, SavedSettings,
 };
 use crate::sweeper::due_files;
 use crate::timer::{expires_at, remaining_seconds};
@@ -44,6 +45,7 @@ struct Assets;
 #[derive(Clone)]
 struct AppState {
     config: AppConfig,
+    temp_dir: Arc<Mutex<PathBuf>>,
     settings: Arc<Mutex<SavedSettings>>,
     index: Arc<Mutex<FileIndex>>,
     sessions: Arc<Mutex<HashSet<String>>>,
@@ -67,6 +69,18 @@ impl AppState {
         effective_password(&self.config.password, &saved)
     }
 
+    fn temp_dir(&self) -> PathBuf {
+        self.temp_dir.lock().expect("temp dir lock").clone()
+    }
+
+    fn set_temp_dir(&self, path: PathBuf) -> Result<(), String> {
+        fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+        *self.temp_dir.lock().expect("temp dir lock") = path;
+        self.index.lock().expect("index lock").files.clear();
+        self.rescan();
+        Ok(())
+    }
+
     fn persist_index(&self, index: &FileIndex) {
         if let Err(err) = save_index(&self.index_path(), index) {
             tracing::warn!("could not save index: {err}");
@@ -79,7 +93,7 @@ impl AppState {
 
     fn rescan(&self) {
         let now = self.clock.now_unix();
-        let on_disk = list_relative_files(&self.config.temp_dir);
+        let on_disk = list_relative_files(&self.temp_dir());
         let mut index = self.index.lock().expect("index lock");
         let before = index.clone();
         index.sync_with_disk(&on_disk, now);
@@ -101,7 +115,7 @@ impl AppState {
             return;
         }
         for item in due {
-            if let Ok(path) = resolve_action_path(&self.config.temp_dir, &item.path, FileAction::Delete)
+            if let Ok(path) = resolve_action_path(&self.temp_dir(), &item.path, FileAction::Delete)
             {
                 if path.exists() {
                     if let Err(err) = self.deleter.delete(&path, item.mode) {
@@ -164,6 +178,12 @@ struct SettingsUpdate {
     delete_mode: DeleteMode,
     password: Option<String>,
     clear_password: Option<bool>,
+    temp_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FolderQuery {
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -193,11 +213,14 @@ pub async fn run() -> Result<(), String> {
     fs::create_dir_all(&config.data_dir).map_err(|err| err.to_string())?;
 
     let settings = load_saved(&config.data_dir.join("settings.json"));
+    let temp_dir = effective_temp_dir(&config.temp_dir, &settings);
+    fs::create_dir_all(&temp_dir).map_err(|err| err.to_string())?;
     let index = load_index(&config.data_dir.join("index.json"));
     let (events, _) = broadcast::channel(64);
 
     let state = AppState {
         config: config.clone(),
+        temp_dir: Arc::new(Mutex::new(temp_dir)),
         settings: Arc::new(Mutex::new(settings)),
         index: Arc::new(Mutex::new(index)),
         sessions: Arc::new(Mutex::new(HashSet::new())),
@@ -223,6 +246,7 @@ pub async fn run() -> Result<(), String> {
         .route("/api/files/reveal", post(reveal_file))
         .route("/api/files/download", get(download_file))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/folders", get(list_folders))
         .fallback(static_handler)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
@@ -252,7 +276,6 @@ fn spawn_maintenance(state: AppState) {
 }
 
 fn spawn_watcher(state: AppState) {
-    let temp_dir = state.config.temp_dir.clone();
     std::thread::spawn(move || {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut watcher = match notify::recommended_watcher(tx) {
@@ -262,16 +285,28 @@ fn spawn_watcher(state: AppState) {
                 return;
             }
         };
-        if let Err(err) = notify::Watcher::watch(
-            &mut watcher,
-            &temp_dir,
-            notify::RecursiveMode::Recursive,
-        ) {
-            tracing::warn!("could not watch {}: {err}", temp_dir.display());
-            return;
-        }
-        while rx.recv().is_ok() {
-            state.rescan();
+        let mut watched: Option<PathBuf> = None;
+        loop {
+            let current = state.temp_dir();
+            if watched.as_ref() != Some(&current) {
+                if let Some(previous) = watched.take() {
+                    let _ = notify::Watcher::unwatch(&mut watcher, &previous);
+                }
+                if let Err(err) = notify::Watcher::watch(
+                    &mut watcher,
+                    &current,
+                    notify::RecursiveMode::Recursive,
+                ) {
+                    tracing::warn!("could not watch {}: {err}", current.display());
+                } else {
+                    watched = Some(current);
+                }
+            }
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(_) => state.rescan(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
 }
@@ -394,7 +429,7 @@ fn files_payload(state: &AppState) -> FilesResponse {
     let now = state.clock.now_unix();
     let mut files = Vec::new();
     for (path, entered_at) in index.files {
-        let absolute = state.config.temp_dir.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let absolute = state.temp_dir().join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
         let size = fs::metadata(&absolute).map(|meta| meta.len()).unwrap_or(0);
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         files.push(FileDto {
@@ -449,7 +484,7 @@ async fn upload(
     let mut saved = Vec::new();
     while let Ok(Some(field)) = multipart.next_field().await {
         let original = field.file_name().unwrap_or("upload.bin").to_string();
-        let name = match destination_name(&state.config.temp_dir, &original) {
+        let name = match destination_name(&state.temp_dir(), &original) {
             Ok(name) => name,
             Err(err) => {
                 return (
@@ -475,7 +510,7 @@ async fn upload(
                     .into_response();
             }
         };
-        let destination = state.config.temp_dir.join(&name);
+        let destination = state.temp_dir().join(&name);
         if let Err(err) = fs::write(&destination, &bytes) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -531,7 +566,7 @@ async fn act_on_file(
     if let Err(response) = require_auth(&state, &headers) {
         return response;
     }
-    let path = match resolve_action_path(&state.config.temp_dir, &relative, action) {
+    let path = match resolve_action_path(&state.temp_dir(), &relative, action) {
         Ok(path) => path,
         Err(err) => {
             return (
@@ -597,7 +632,7 @@ async fn download_file(
     if let Err(response) = require_auth(&state, &headers) {
         return response;
     }
-    let path = match resolve_action_path(&state.config.temp_dir, &query.path, FileAction::Download) {
+    let path = match resolve_action_path(&state.temp_dir(), &query.path, FileAction::Download) {
         Ok(path) => path,
         Err(err) => {
             return (
@@ -642,6 +677,33 @@ async fn download_file(
     response
 }
 
+async fn list_folders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FolderQuery>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    let path = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    match list_folder(path.as_deref()) {
+        Ok(listing) => Json(listing).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(MessageResponse {
+                ok: false,
+                message: err,
+            }),
+        )
+            .into_response(),
+    }
+}
+
 async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(response) = require_auth(&state, &headers) {
         return response;
@@ -658,7 +720,7 @@ fn settings_payload(state: &AppState) -> SettingsResponse {
         password_set: password_required(state.current_password().as_deref()),
         host: state.config.host.clone(),
         port: state.config.port,
-        temp_dir: state.config.temp_dir.display().to_string(),
+        temp_dir: state.temp_dir().display().to_string(),
     }
 }
 
@@ -674,6 +736,22 @@ async fn put_settings(
     settings.timer_enabled = body.timer_enabled;
     settings.timer_seconds = body.timer_seconds;
     settings.delete_mode = body.delete_mode;
+    if let Some(temp_dir) = body.temp_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        let path = match validate_folder(PathBuf::from(temp_dir).as_path()) {
+            Ok(path) => path,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(MessageResponse {
+                        ok: false,
+                        message: err,
+                    }),
+                )
+                    .into_response();
+            }
+        };
+        settings.temp_dir = Some(path.display().to_string());
+    }
     if body.clear_password.unwrap_or(false) {
         settings.password_override = Some(String::new());
         state.sessions.lock().expect("sessions lock").clear();
@@ -701,6 +779,20 @@ async fn put_settings(
             }),
         )
             .into_response();
+    }
+    if let Some(temp_dir) = settings.temp_dir.clone() {
+        if PathBuf::from(&temp_dir) != state.temp_dir() {
+            if let Err(err) = state.set_temp_dir(PathBuf::from(temp_dir)) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(MessageResponse {
+                        ok: false,
+                        message: err,
+                    }),
+                )
+                    .into_response();
+            }
+        }
     }
     *state.settings.lock().expect("settings lock") = settings;
     state.publish("settings");

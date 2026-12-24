@@ -99,10 +99,14 @@
               <input id="clear-password" type="checkbox" />
               <span>Clear the password and leave the app open</span>
             </label>
+            <label for="browse-folder">Temp folder</label>
+            <div class="folder-row">
+              <p id="meta-folder" class="folder-path"></p>
+              <button id="browse-folder" class="btn" type="button">Browse</button>
+            </div>
             <dl class="meta-list">
               <div><dt>Host</dt><dd id="meta-host"></dd></div>
               <div><dt>Port</dt><dd id="meta-port"></dd></div>
-              <div><dt>Folder</dt><dd id="meta-folder"></dd></div>
             </dl>
             <button class="btn btn-primary" type="submit">Save settings</button>
             <p id="settings-status" class="status-text" role="status"></p>
@@ -120,6 +124,23 @@
         <a href="#/settings" data-nav="settings">Settings</a>
       </nav>
     </div>
+
+    <dialog id="folder-dialog">
+      <form method="dialog" class="dialog-card folder-browser">
+        <h2>Choose a folder</h2>
+        <p id="folder-current" class="folder-path"></p>
+        <div class="dialog-actions">
+          <button id="folder-up" class="btn btn-ghost" type="button">Up</button>
+          <button id="folder-roots" class="btn btn-ghost" type="button">Drives</button>
+        </div>
+        <ul id="folder-list" class="folder-list"></ul>
+        <p id="folder-status" class="status-text" role="status"></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel">Cancel</button>
+          <button id="folder-select" class="btn btn-primary" type="button">Use this folder</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="confirm-dialog">
       <form method="dialog" class="dialog-card">
