@@ -1,0 +1,735 @@
+use crate::actions::{resolve_action_path, FileAction};
+use crate::auth::{password_matches, password_required};
+use crate::clock::{Clock, SystemClock};
+use crate::config::{load, AppConfig};
+use crate::deleter::{Deleter, OsDeleter};
+use crate::index::{load_index, save_index, FileIndex};
+use crate::opener::{Opener, OsOpener};
+use crate::paths::normalize_relative;
+use crate::scan::list_relative_files;
+use crate::settings::{
+    effective_password, load_saved, save_saved, DeleteMode, SavedSettings,
+};
+use crate::sweeper::due_files;
+use crate::timer::{expires_at, remaining_seconds};
+use crate::upload::destination_name;
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cookie::Cookie;
+use futures_util::stream::{self, Stream};
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::broadcast;
+use tower_http::limit::RequestBodyLimitLayer;
+
+const SESSION_COOKIE: &str = "tf_session";
+const MAX_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
+
+#[derive(RustEmbed)]
+#[folder = "web/"]
+struct Assets;
+
+#[derive(Clone)]
+struct AppState {
+    config: AppConfig,
+    settings: Arc<Mutex<SavedSettings>>,
+    index: Arc<Mutex<FileIndex>>,
+    sessions: Arc<Mutex<HashSet<String>>>,
+    events: broadcast::Sender<String>,
+    deleter: Arc<dyn Deleter>,
+    opener: Arc<dyn Opener>,
+    clock: Arc<dyn Clock>,
+}
+
+impl AppState {
+    fn settings_path(&self) -> PathBuf {
+        self.config.data_dir.join("settings.json")
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.config.data_dir.join("index.json")
+    }
+
+    fn current_password(&self) -> Option<String> {
+        let saved = self.settings.lock().expect("settings lock");
+        effective_password(&self.config.password, &saved)
+    }
+
+    fn persist_index(&self, index: &FileIndex) {
+        if let Err(err) = save_index(&self.index_path(), index) {
+            tracing::warn!("could not save index: {err}");
+        }
+    }
+
+    fn publish(&self, kind: &str) {
+        let _ = self.events.send(kind.to_string());
+    }
+
+    fn rescan(&self) {
+        let now = self.clock.now_unix();
+        let on_disk = list_relative_files(&self.config.temp_dir);
+        let mut index = self.index.lock().expect("index lock");
+        let before = index.clone();
+        index.sync_with_disk(&on_disk, now);
+        if *index != before {
+            self.persist_index(&index);
+            drop(index);
+            self.publish("files");
+        }
+    }
+
+    fn sweep(&self) {
+        let now = self.clock.now_unix();
+        let settings = self.settings.lock().expect("settings lock").clone();
+        let due = {
+            let index = self.index.lock().expect("index lock");
+            due_files(&index, &settings, now)
+        };
+        if due.is_empty() {
+            return;
+        }
+        for item in due {
+            if let Ok(path) = resolve_action_path(&self.config.temp_dir, &item.path, FileAction::Delete)
+            {
+                if path.exists() {
+                    if let Err(err) = self.deleter.delete(&path, item.mode) {
+                        tracing::warn!("could not delete {}: {err}", item.path);
+                        continue;
+                    }
+                }
+                let mut index = self.index.lock().expect("index lock");
+                index.forget(&item.path);
+                self.persist_index(&index);
+            }
+        }
+        self.publish("files");
+    }
+}
+
+#[derive(Serialize)]
+struct FileDto {
+    path: String,
+    name: String,
+    size: u64,
+    entered_at: i64,
+    expires_at: Option<i64>,
+    remaining_seconds: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct FilesResponse {
+    files: Vec<FileDto>,
+    timer_enabled: bool,
+    delete_mode: DeleteMode,
+}
+
+#[derive(Serialize)]
+struct SessionResponse {
+    auth_required: bool,
+    authenticated: bool,
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    password: String,
+}
+
+#[derive(Serialize)]
+struct SettingsResponse {
+    timer_enabled: bool,
+    timer_seconds: u64,
+    delete_mode: DeleteMode,
+    password_set: bool,
+    host: String,
+    port: u16,
+    temp_dir: String,
+}
+
+#[derive(Deserialize)]
+struct SettingsUpdate {
+    timer_enabled: bool,
+    timer_seconds: u64,
+    delete_mode: DeleteMode,
+    password: Option<String>,
+    clear_password: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct PathRequest {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct DownloadQuery {
+    path: String,
+}
+
+#[derive(Serialize)]
+struct MessageResponse {
+    ok: bool,
+    message: String,
+}
+
+pub async fn run() -> Result<(), String> {
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .compact()
+        .init();
+
+    let config = load().map_err(|err| err.to_string())?;
+    fs::create_dir_all(&config.temp_dir).map_err(|err| err.to_string())?;
+    fs::create_dir_all(&config.data_dir).map_err(|err| err.to_string())?;
+
+    let settings = load_saved(&config.data_dir.join("settings.json"));
+    let index = load_index(&config.data_dir.join("index.json"));
+    let (events, _) = broadcast::channel(64);
+
+    let state = AppState {
+        config: config.clone(),
+        settings: Arc::new(Mutex::new(settings)),
+        index: Arc::new(Mutex::new(index)),
+        sessions: Arc::new(Mutex::new(HashSet::new())),
+        events,
+        deleter: Arc::new(OsDeleter),
+        opener: Arc::new(OsOpener),
+        clock: Arc::new(SystemClock),
+    };
+
+    state.rescan();
+    spawn_watcher(state.clone());
+    spawn_maintenance(state.clone());
+
+    let app = Router::new()
+        .route("/api/session", get(session))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/files", get(list_files))
+        .route("/api/events", get(events_stream))
+        .route("/api/upload", post(upload))
+        .route("/api/files/delete", post(delete_file))
+        .route("/api/files/open", post(open_file))
+        .route("/api/files/reveal", post(reveal_file))
+        .route("/api/files/download", get(download_file))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .fallback(static_handler)
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
+        .with_state(state);
+
+    let addr: SocketAddr = format!("{}:{}", config.host, config.port)
+        .parse()
+        .map_err(|err| format!("invalid bind address: {err}"))?;
+    tracing::info!("Temp Folder Manager listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|err| err.to_string())?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+fn spawn_maintenance(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            interval.tick().await;
+            state.rescan();
+            state.sweep();
+        }
+    });
+}
+
+fn spawn_watcher(state: AppState) {
+    let temp_dir = state.config.temp_dir.clone();
+    std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = match notify::recommended_watcher(tx) {
+            Ok(watcher) => watcher,
+            Err(err) => {
+                tracing::warn!("folder watcher unavailable: {err}");
+                return;
+            }
+        };
+        if let Err(err) = notify::Watcher::watch(
+            &mut watcher,
+            &temp_dir,
+            notify::RecursiveMode::Recursive,
+        ) {
+            tracing::warn!("could not watch {}: {err}", temp_dir.display());
+            return;
+        }
+        while rx.recv().is_ok() {
+            state.rescan();
+        }
+    });
+}
+
+fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    let password = state.current_password();
+    if !password_required(password.as_deref()) {
+        return true;
+    }
+    session_token(headers)
+        .map(|token| state.sessions.lock().expect("sessions lock").contains(&token))
+        .unwrap_or(false)
+}
+
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookie.split(';').find_map(|part| {
+        let cookie = Cookie::parse(part.trim()).ok()?;
+        if cookie.name() == SESSION_COOKIE {
+            Some(cookie.value().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if authorized(state, headers) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::UNAUTHORIZED,
+            Json(MessageResponse {
+                ok: false,
+                message: "password required".into(),
+            }),
+        )
+            .into_response())
+    }
+}
+
+async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<SessionResponse> {
+    let password = state.current_password();
+    Json(SessionResponse {
+        auth_required: password_required(password.as_deref()),
+        authenticated: authorized(&state, &headers),
+    })
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> Response {
+    let password = state.current_password();
+    if !password_matches(password.as_deref(), &body.password) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(MessageResponse {
+                ok: false,
+                message: "wrong password".into(),
+            }),
+        )
+            .into_response();
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    state
+        .sessions
+        .lock()
+        .expect("sessions lock")
+        .insert(token.clone());
+    let cookie = Cookie::build((SESSION_COOKIE, token))
+        .path("/")
+        .http_only(true)
+        .same_site(cookie::SameSite::Lax)
+        .build();
+    let mut response = Json(MessageResponse {
+        ok: true,
+        message: "signed in".into(),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie.to_string()).unwrap_or(HeaderValue::from_static("")),
+    );
+    response
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        state.sessions.lock().expect("sessions lock").remove(&token);
+    }
+    let cookie = Cookie::build((SESSION_COOKIE, ""))
+        .path("/")
+        .http_only(true)
+        .max_age(cookie::time::Duration::seconds(0))
+        .build();
+    let mut response = Json(MessageResponse {
+        ok: true,
+        message: "signed out".into(),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie.to_string()).unwrap_or(HeaderValue::from_static("")),
+    );
+    response
+}
+
+async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    state.rescan();
+    Json(files_payload(&state)).into_response()
+}
+
+fn files_payload(state: &AppState) -> FilesResponse {
+    let settings = state.settings.lock().expect("settings lock").clone();
+    let index = state.index.lock().expect("index lock").clone();
+    let now = state.clock.now_unix();
+    let mut files = Vec::new();
+    for (path, entered_at) in index.files {
+        let absolute = state.config.temp_dir.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let size = fs::metadata(&absolute).map(|meta| meta.len()).unwrap_or(0);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        files.push(FileDto {
+            path: path.clone(),
+            name,
+            size,
+            entered_at,
+            expires_at: expires_at(entered_at, settings.timer_enabled, settings.timer_seconds),
+            remaining_seconds: remaining_seconds(
+                entered_at,
+                settings.timer_enabled,
+                settings.timer_seconds,
+                now,
+            ),
+        });
+    }
+    FilesResponse {
+        files,
+        timer_enabled: settings.timer_enabled,
+        delete_mode: settings.delete_mode,
+    }
+}
+
+async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    let rx = state.events.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Ok(kind) => Some((Ok::<_, Infallible>(Event::default().event(kind).data("1")), rx)),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                Some((Ok(Event::default().event("files").data("1")), rx))
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+
+    let mut saved = Vec::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let original = field.file_name().unwrap_or("upload.bin").to_string();
+        let name = match destination_name(&state.config.temp_dir, &original) {
+            Ok(name) => name,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(MessageResponse {
+                        ok: false,
+                        message: err.to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+        };
+        let bytes = match field.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(MessageResponse {
+                        ok: false,
+                        message: err.to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+        };
+        let destination = state.config.temp_dir.join(&name);
+        if let Err(err) = fs::write(&destination, &bytes) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(MessageResponse {
+                    ok: false,
+                    message: err.to_string(),
+                }),
+            )
+                .into_response();
+        }
+        let relative = normalize_relative(&name).unwrap_or(name.clone());
+        let now = state.clock.now_unix();
+        let mut index = state.index.lock().expect("index lock");
+        index.record_sighting(&relative, now);
+        state.persist_index(&index);
+        saved.push(relative);
+    }
+
+    state.publish("files");
+    Json(serde_json::json!({ "ok": true, "saved": saved })).into_response()
+}
+
+async fn delete_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PathRequest>,
+) -> Response {
+    act_on_file(state, headers, body.path, FileAction::Delete).await
+}
+
+async fn open_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PathRequest>,
+) -> Response {
+    act_on_file(state, headers, body.path, FileAction::Open).await
+}
+
+async fn reveal_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PathRequest>,
+) -> Response {
+    act_on_file(state, headers, body.path, FileAction::Reveal).await
+}
+
+async fn act_on_file(
+    state: AppState,
+    headers: HeaderMap,
+    relative: String,
+    action: FileAction,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    let path = match resolve_action_path(&state.config.temp_dir, &relative, action) {
+        Ok(path) => path,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(MessageResponse {
+                    ok: false,
+                    message: err.to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    if !path.is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(MessageResponse {
+                ok: false,
+                message: "file not found".into(),
+            }),
+        )
+            .into_response();
+    }
+
+    let result = match action {
+        FileAction::Delete => {
+            let mode = state.settings.lock().expect("settings lock").delete_mode;
+            state.deleter.delete(&path, mode).map(|_| {
+                let mut index = state.index.lock().expect("index lock");
+                if let Ok(normalized) = normalize_relative(&relative) {
+                    index.forget(&normalized);
+                    state.persist_index(&index);
+                }
+                state.publish("files");
+            })
+        }
+        FileAction::Open => state.opener.open_file(&path),
+        FileAction::Reveal => state.opener.reveal_file(&path),
+        FileAction::Download => Ok(()),
+    };
+
+    match result {
+        Ok(()) => Json(MessageResponse {
+            ok: true,
+            message: "done".into(),
+        })
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(MessageResponse {
+                ok: false,
+                message: err,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn download_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DownloadQuery>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    let path = match resolve_action_path(&state.config.temp_dir, &query.path, FileAction::Download) {
+        Ok(path) => path,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(MessageResponse {
+                    ok: false,
+                    message: err.to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(MessageResponse {
+                    ok: false,
+                    message: "file not found".into(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".into());
+    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+    let mut response = Response::new(Body::from(bytes));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', ""));
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    Json(settings_payload(&state)).into_response()
+}
+
+fn settings_payload(state: &AppState) -> SettingsResponse {
+    let settings = state.settings.lock().expect("settings lock").clone();
+    SettingsResponse {
+        timer_enabled: settings.timer_enabled,
+        timer_seconds: settings.timer_seconds,
+        delete_mode: settings.delete_mode,
+        password_set: password_required(state.current_password().as_deref()),
+        host: state.config.host.clone(),
+        port: state.config.port,
+        temp_dir: state.config.temp_dir.display().to_string(),
+    }
+}
+
+async fn put_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SettingsUpdate>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    let mut settings = state.settings.lock().expect("settings lock").clone();
+    settings.timer_enabled = body.timer_enabled;
+    settings.timer_seconds = body.timer_seconds;
+    settings.delete_mode = body.delete_mode;
+    if body.clear_password.unwrap_or(false) {
+        settings.password_override = Some(String::new());
+        state.sessions.lock().expect("sessions lock").clear();
+    } else if let Some(password) = body.password {
+        if !password.is_empty() {
+            settings.password_override = Some(password);
+        }
+    }
+    if let Err(err) = settings.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(MessageResponse {
+                ok: false,
+                message: err,
+            }),
+        )
+            .into_response();
+    }
+    if let Err(err) = save_saved(&state.settings_path(), &settings) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(MessageResponse {
+                ok: false,
+                message: err,
+            }),
+        )
+            .into_response();
+    }
+    *state.settings.lock().expect("settings lock") = settings;
+    state.publish("settings");
+    state.publish("files");
+    Json(settings_payload(&state)).into_response()
+}
+
+async fn static_handler(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let candidate = if path.is_empty() { "index.html" } else { path };
+    if let Some(file) = Assets::get(candidate) {
+        return asset_response(candidate, file.data.into_owned());
+    }
+    if let Some(file) = Assets::get("index.html") {
+        return asset_response("index.html", file.data.into_owned());
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn asset_response(path: &str, data: Vec<u8>) -> Response {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mut response = Response::new(Body::from(data));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    response
+}
+
+// silence unused import warning if Stream is only used in signatures
+#[allow(dead_code)]
+fn _stream_marker<S: Stream>(_: S) {}
