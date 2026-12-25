@@ -133,6 +133,14 @@ Timer length, trash versus permanent delete, and the managed folder are set on t
 
 Open and Open in folder run on the computer hosting the app. From a phone, use Download to get the file.
 
+## Icons and install
+
+The app icon is the paper shredder mark. The same icon is used for the browser tab, the header, the sign-in screen, Android home screens, and iOS home screens.
+
+On Android Chrome, open the app and use **Install app** or **Add to Home screen**. On iPhone or iPad, open the app in Safari, tap Share, then **Add to Home Screen**. A Progressive Web App install needs the app to be served from `localhost` or HTTPS.
+
+The icon files live in `web/` and `web/icons/`. To rebuild them from the master logo, run `python assets/logo/generate_icons.py` with Pillow installed.
+
 ## Public hosting
 
 Bind `HOST=0.0.0.0`, set a `PASSWORD`, and put the binary behind your firewall or a reverse proxy if you need HTTPS. Docker is not used.
