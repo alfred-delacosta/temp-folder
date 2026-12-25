@@ -15,6 +15,7 @@ use crate::sweeper::due_files;
 use crate::timer::{expires_at, remaining_seconds};
 use crate::upload::destination_name;
 use axum::body::Body;
+use axum::extract::multipart::MultipartRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -32,11 +33,12 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 use tower_http::limit::RequestBodyLimitLayer;
 
 const SESSION_COOKIE: &str = "tf_session";
-const MAX_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 #[derive(RustEmbed)]
 #[folder = "web/"]
@@ -337,15 +339,23 @@ fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     if authorized(state, headers) {
         Ok(())
     } else {
-        Err((
+        Err(json_message(
             StatusCode::UNAUTHORIZED,
-            Json(MessageResponse {
-                ok: false,
-                message: "password required".into(),
-            }),
-        )
-            .into_response())
+            false,
+            "password required",
+        ))
     }
+}
+
+fn json_message(status: StatusCode, ok: bool, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(MessageResponse {
+            ok,
+            message: message.into(),
+        }),
+    )
+        .into_response()
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<SessionResponse> {
@@ -475,51 +485,81 @@ async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Res
 async fn upload(
     State(state): State<AppState>,
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, MultipartRejection>,
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers) {
         return response;
     }
+    let mut multipart = match multipart {
+        Ok(multipart) => multipart,
+        Err(err) => {
+            tracing::warn!("upload rejected: {}", err.body_text());
+            return json_message(err.status(), false, err.body_text());
+        }
+    };
+
+    let temp_dir = state.temp_dir();
+    if let Err(err) = fs::create_dir_all(&temp_dir) {
+        tracing::warn!("could not create temp folder {}: {err}", temp_dir.display());
+        return json_message(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+            format!("could not create temp folder: {err}"),
+        );
+    }
 
     let mut saved = Vec::new();
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let original = field.file_name().unwrap_or("upload.bin").to_string();
-        let name = match destination_name(&state.temp_dir(), &original) {
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                tracing::warn!("upload multipart error: {}", err.body_text());
+                return json_message(err.status(), false, err.body_text());
+            }
+        };
+        let Some(original) = field.file_name().map(str::to_string) else {
+            if let Err(err) = field.bytes().await {
+                tracing::warn!("could not read upload field: {}", err.body_text());
+                return json_message(StatusCode::BAD_REQUEST, false, err.body_text());
+            }
+            continue;
+        };
+        let name = match destination_name(&temp_dir, &original) {
             Ok(name) => name,
             Err(err) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(MessageResponse {
-                        ok: false,
-                        message: err.to_string(),
-                    }),
-                )
-                    .into_response();
+                tracing::warn!("rejected upload name {original}: {err}");
+                return json_message(StatusCode::BAD_REQUEST, false, err.to_string());
             }
         };
-        let bytes = match field.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(MessageResponse {
-                        ok: false,
-                        message: err.to_string(),
-                    }),
-                )
-                    .into_response();
+        let destination = temp_dir.join(&name);
+        let write_result = async {
+            let mut file = tokio::fs::File::create(&destination)
+                .await
+                .map_err(|err| err.to_string())?;
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        file.write_all(&chunk)
+                            .await
+                            .map_err(|err| err.to_string())?;
+                    }
+                    Ok(None) => break,
+                    Err(err) => return Err(err.body_text()),
+                }
             }
-        };
-        let destination = state.temp_dir().join(&name);
-        if let Err(err) = fs::write(&destination, &bytes) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(MessageResponse {
-                    ok: false,
-                    message: err.to_string(),
-                }),
-            )
-                .into_response();
+            file.flush().await.map_err(|err| err.to_string())?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&destination);
+            tracing::warn!("could not save upload {}: {err}", destination.display());
+            return json_message(
+                StatusCode::BAD_REQUEST,
+                false,
+                format!("could not save {name}: {err}"),
+            );
         }
         let relative = normalize_relative(&name).unwrap_or(name.clone());
         let now = state.clock.now_unix();
@@ -527,6 +567,11 @@ async fn upload(
         index.record_sighting(&relative, now);
         state.persist_index(&index);
         saved.push(relative);
+    }
+
+    if saved.is_empty() {
+        tracing::warn!("upload request contained no files");
+        return json_message(StatusCode::BAD_REQUEST, false, "no files were uploaded");
     }
 
     state.publish("files");

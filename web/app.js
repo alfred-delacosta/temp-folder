@@ -209,13 +209,25 @@ function uploadWithProgress(formData) {
         reject(new Error("password required"));
         return;
       }
-      try {
-        resolve({ ok: xhr.status >= 200 && xhr.status < 300, payload: JSON.parse(xhr.responseText || "{}") });
-      } catch (err) {
-        reject(err);
-      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        payload: parseUploadPayload(xhr.responseText, xhr.status),
+      });
     });
-    xhr.addEventListener("error", () => reject(new Error("Upload failed.")));
+    xhr.addEventListener("error", () => {
+      fetch("/api/session", { credentials: "same-origin" })
+        .then((res) => {
+          if (res.ok) {
+            reject(new Error("Upload was interrupted. Try again, or use a file under 4 GB."));
+          } else {
+            reject(new Error("Could not reach the server. Start Temp Folder and reload this page."));
+          }
+        })
+        .catch(() => {
+          reject(new Error("Could not reach the server. Start Temp Folder and reload this page."));
+        });
+    });
+    xhr.addEventListener("abort", () => reject(new Error("Upload was cancelled.")));
     xhr.send(formData);
   });
 }
@@ -223,6 +235,12 @@ function uploadWithProgress(formData) {
 async function uploadFiles(fileListLike) {
   const files = Array.from(fileListLike || []);
   if (!files.length) return;
+  const maxUploadBytes = 4 * 1024 * 1024 * 1024;
+  const tooLarge = files.find((file) => file.size > maxUploadBytes);
+  if (tooLarge) {
+    setUploadProgress(0, `${tooLarge.name} is larger than 4 GB.`);
+    return;
+  }
   const body = new FormData();
   files.forEach((file) => body.append("files", file, file.name));
   setUploadProgress(0, `Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
@@ -245,7 +263,43 @@ async function uploadFiles(fileListLike) {
   }
 }
 
+function parseUploadPayload(text, status) {
+  const raw = (text || "").trim();
+  if (!raw) {
+    return { ok: false, message: status ? `Upload failed (${status}).` : "Upload failed." };
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { ok: false, message: raw };
+  }
+}
+
+function setLoginMode(mode) {
+  const title = document.getElementById("login-title");
+  const copy = document.getElementById("login-copy");
+  const fields = document.getElementById("login-fields");
+  const error = document.getElementById("login-error");
+  const unreachable = mode === "unreachable";
+  title.textContent = unreachable ? "Can't reach the server" : "Sign in";
+  copy.textContent = unreachable
+    ? "Start Temp Folder, then reload this page. If the port changed, open the address printed in the terminal."
+    : "This folder is protected. Enter the password to continue.";
+  fields.hidden = unreachable;
+  error.hidden = !unreachable;
+  error.textContent = unreachable
+    ? "The app is open, but uploads and file actions cannot run until the server is reachable."
+    : "";
+}
+
 function showLogin() {
+  setLoginMode("auth");
+  loginScreen.hidden = false;
+  appShell.hidden = true;
+}
+
+function showUnreachable() {
+  setLoginMode("unreachable");
   loginScreen.hidden = false;
   appShell.hidden = true;
 }
@@ -257,7 +311,17 @@ function showApp() {
 }
 
 async function boot() {
-  const session = await fetch("/api/session", { credentials: "same-origin" }).then((res) => res.json());
+  let session;
+  try {
+    const response = await fetch("/api/session", { credentials: "same-origin" });
+    if (!response.ok) {
+      throw new Error("session unavailable");
+    }
+    session = await response.json();
+  } catch {
+    showUnreachable();
+    return;
+  }
   if (session.auth_required && !session.authenticated) {
     showLogin();
     return;
@@ -412,7 +476,7 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 
 window.addEventListener("hashchange", showView);
 setInterval(tickCountdowns, 1000);
-boot().catch(() => showLogin());
+boot().catch(() => showUnreachable());
 if (!location.hash) location.hash = "#/explorer";
 
 if ("serviceWorker" in navigator) {
