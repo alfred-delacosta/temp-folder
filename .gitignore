@@ -4,6 +4,7 @@
 .env
 settings.config
 *.pdb
+/assets/logo-drafts
 
 
 # Added by cargo
