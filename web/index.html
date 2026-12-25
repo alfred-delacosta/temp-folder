@@ -35,12 +35,14 @@
       <form id="login-form" class="login-card">
         <img class="login-logo" src="/icons/icon-192.png" alt="" width="72" height="72" />
         <p class="eyebrow">Temp Folder</p>
-        <h1>Sign in</h1>
-        <p>This folder is protected. Enter the password to continue.</p>
-        <label for="login-password">Password</label>
-        <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+        <h1 id="login-title">Sign in</h1>
+        <p id="login-copy">This folder is protected. Enter the password to continue.</p>
+        <div id="login-fields">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </div>
         <p id="login-error" class="error-text" hidden></p>
-        <button class="btn btn-primary" type="submit">Sign in</button>
       </form>
     </div>
 

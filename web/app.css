@@ -140,6 +140,15 @@ body { min-height: 100dvh; }
   gap: var(--space-3);
 }
 
+#login-fields {
+  display: grid;
+  gap: var(--space-3);
+}
+
+#login-fields[hidden] {
+  display: none;
+}
+
 .app-shell {
   display: grid;
   grid-template-rows: auto 1fr auto auto;
