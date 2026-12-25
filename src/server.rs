@@ -813,12 +813,25 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
 }
 
 fn asset_response(path: &str, data: Vec<u8>) -> Response {
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let guessed = mime_guess::from_path(path).first_or_octet_stream();
+    let mime = if path.ends_with(".webmanifest") {
+        "application/manifest+json"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        guessed.essence_str()
+    };
     let mut response = Response::new(Body::from(data));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+        HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("application/octet-stream")),
     );
+    if path == "sw.js" {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+    }
     response
 }
 
