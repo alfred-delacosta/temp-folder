@@ -11,6 +11,7 @@ Self-hosted web app for managing a temp folder. Native Rust server, Web Awesome 
 - Configure host and port with `.env` or `settings.config`.
 - Optional password: if one is set, require it; if not, leave the app open.
 - Run on Windows first, with Linux support. Mobile-friendly UI.
+- Use the paper-shredder logo as the app icon everywhere, including favicon, header, sign-in, Android PWA, and iOS home screen.
 
 ## Stack
 
@@ -57,3 +58,5 @@ Open and Open in folder run on the host computer. Download works from a phone or
 ## Status
 
 Implemented on the dated feature branch. Windows flows were exercised locally: folder detection, upload, countdown listing, settings, optional password, delete, open, open in folder, and download. Unit tests cover program logic with `cargo test`.
+
+The approved cutter logo, light gray background, black shredder, is the icon for the tab, header, sign-in screen, and installable PWA on Android and iOS. Icon files are in `web/` and `web/icons/`.

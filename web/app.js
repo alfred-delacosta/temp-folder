@@ -414,3 +414,9 @@ window.addEventListener("hashchange", showView);
 setInterval(tickCountdowns, 1000);
 boot().catch(() => showLogin());
 if (!location.hash) location.hash = "#/explorer";
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}

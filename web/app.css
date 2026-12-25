@@ -157,11 +157,21 @@ body { min-height: 100dvh; }
 }
 
 .brand { display: flex; gap: var(--space-3); align-items: center; }
+.brand-mark,
+.login-logo {
+  display: block;
+  border-radius: var(--radius-card);
+  object-fit: cover;
+}
+
 .brand-mark {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-card);
-  background: var(--color-primary);
+}
+
+.login-logo {
+  width: 72px;
+  height: 72px;
 }
 .eyebrow {
   margin: 0;
