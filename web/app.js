@@ -1,0 +1,416 @@
+const state = {
+  files: [],
+  deleteMode: "trash",
+  timerEnabled: true,
+  tempDir: "",
+  highlightPaths: [],
+};
+
+const loginScreen = document.getElementById("login-screen");
+const appShell = document.getElementById("app-shell");
+const fileList = document.getElementById("file-list");
+const fileEmpty = document.getElementById("file-empty");
+const uploadStatus = document.getElementById("upload-status");
+const settingsStatus = document.getElementById("settings-status");
+const confirmDialog = document.getElementById("confirm-dialog");
+
+document.getElementById("copyright").textContent =
+  `Copyright (c) ${new Date().getFullYear()} Advanced Software and AI Solutions LLC`;
+
+function currentView() {
+  const hash = location.hash.replace("#/", "") || "explorer";
+  return ["upload", "explorer", "settings"].includes(hash) ? hash : "explorer";
+}
+
+function showView() {
+  const view = currentView();
+  for (const name of ["upload", "explorer", "settings"]) {
+    document.getElementById(`view-${name}`).hidden = name !== view;
+  }
+  document.querySelectorAll("[data-nav]").forEach((link) => {
+    if (link.dataset.nav === view) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  });
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatCountdown(file) {
+  if (!state.timerEnabled || file.expires_at == null) return "No timer";
+  const remaining = file.expires_at - Math.floor(Date.now() / 1000);
+  if (remaining <= 0) return "Due now";
+  const days = Math.floor(remaining / 86400);
+  const hours = Math.floor((remaining % 86400) / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const seconds = remaining % 60;
+  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  return `${minutes}m ${seconds}s`;
+}
+
+function countdownClass(file) {
+  if (!state.timerEnabled || file.expires_at == null) return "countdown";
+  const remaining = file.expires_at - Math.floor(Date.now() / 1000);
+  if (remaining <= 0) return "countdown expired";
+  if (remaining < 3600) return "countdown soon";
+  return "countdown";
+}
+
+function renderFiles() {
+  fileList.innerHTML = "";
+  fileEmpty.hidden = state.files.length > 0;
+  for (const file of state.files) {
+    const item = document.createElement("li");
+    item.className = state.highlightPaths.includes(file.path) ? "file-card highlight" : "file-card";
+    item.dataset.path = file.path;
+    item.innerHTML = `
+      <div>
+        <p class="file-name"></p>
+        <p class="file-meta"></p>
+        <p class="${countdownClass(file)}" data-countdown="${file.path}"></p>
+      </div>
+      <div class="file-actions">
+        <button type="button" data-action="open">Open</button>
+        <button type="button" data-action="reveal">Open in folder</button>
+        <a data-action="download">Download</a>
+        <button type="button" data-action="delete">Delete</button>
+      </div>
+    `;
+    item.querySelector(".file-name").textContent = file.path;
+    item.querySelector(".file-meta").textContent =
+      `${formatSize(file.size)} · entered ${new Date(file.entered_at * 1000).toLocaleString()}`;
+    item.querySelector("[data-countdown]").textContent = formatCountdown(file);
+    item.querySelector("[data-action='download']").href =
+      `/api/files/download?path=${encodeURIComponent(file.path)}`;
+    item.querySelector("[data-action='open']").addEventListener("click", () => postPath("/api/files/open", file.path));
+    item.querySelector("[data-action='reveal']").addEventListener("click", () => postPath("/api/files/reveal", file.path));
+    item.querySelector("[data-action='delete']").addEventListener("click", () => deleteFile(file.path));
+    fileList.append(item);
+  }
+}
+
+function tickCountdowns() {
+  document.querySelectorAll("[data-countdown]").forEach((node) => {
+    const file = state.files.find((entry) => entry.path === node.dataset.countdown);
+    if (!file) return;
+    node.className = countdownClass(file);
+    node.textContent = formatCountdown(file);
+  });
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    headers: options.body && !(options.body instanceof FormData)
+      ? { "Content-Type": "application/json", ...(options.headers || {}) }
+      : options.headers,
+    ...options,
+  });
+  if (response.status === 401) {
+    showLogin();
+    throw new Error("password required");
+  }
+  return response;
+}
+
+async function loadFiles() {
+  const response = await api("/api/files");
+  const payload = await response.json();
+  state.files = payload.files || [];
+  state.deleteMode = payload.delete_mode;
+  state.timerEnabled = payload.timer_enabled;
+  renderFiles();
+}
+
+async function loadSettings() {
+  const response = await api("/api/settings");
+  const payload = await response.json();
+  document.getElementById("timer-enabled").checked = payload.timer_enabled;
+  const seconds = payload.timer_seconds || 86400;
+  if (seconds % 86400 === 0) {
+    document.getElementById("timer-unit").value = "86400";
+    document.getElementById("timer-amount").value = String(seconds / 86400);
+  } else if (seconds % 3600 === 0) {
+    document.getElementById("timer-unit").value = "3600";
+    document.getElementById("timer-amount").value = String(seconds / 3600);
+  } else {
+    document.getElementById("timer-unit").value = "60";
+    document.getElementById("timer-amount").value = String(Math.max(1, Math.round(seconds / 60)));
+  }
+  document.querySelector(`input[name="delete-mode"][value="${payload.delete_mode}"]`).checked = true;
+  document.getElementById("meta-host").textContent = payload.host;
+  document.getElementById("meta-port").textContent = String(payload.port);
+  document.getElementById("meta-folder").textContent = payload.temp_dir;
+  state.tempDir = payload.temp_dir;
+}
+
+async function postPath(url, path) {
+  const response = await api(url, { method: "POST", body: JSON.stringify({ path }) });
+  const payload = await response.json();
+  if (!payload.ok) {
+    alert(payload.message || "The action could not be completed.");
+  }
+}
+
+async function deleteFile(path) {
+  if (state.deleteMode === "permanent") {
+    const confirmed = await askPermanentDelete();
+    if (!confirmed) return;
+  }
+  await postPath("/api/files/delete", path);
+  await loadFiles();
+}
+
+function askPermanentDelete() {
+  return new Promise((resolve) => {
+    confirmDialog.returnValue = "cancel";
+    confirmDialog.showModal();
+    confirmDialog.addEventListener("close", () => {
+      resolve(confirmDialog.returnValue === "confirm");
+    }, { once: true });
+  });
+}
+
+const uploadProgress = document.getElementById("upload-progress");
+const uploadProgressBar = document.getElementById("upload-progressbar");
+const uploadProgressFill = document.getElementById("upload-progress-fill");
+
+function setUploadProgress(percent, message, indeterminate = false) {
+  uploadProgress.hidden = false;
+  uploadProgressBar.classList.toggle("indeterminate", indeterminate);
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  uploadProgressBar.setAttribute("aria-valuenow", String(value));
+  uploadProgressFill.style.width = indeterminate ? "40%" : `${value}%`;
+  uploadStatus.textContent = message;
+}
+
+function uploadWithProgress(formData) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        setUploadProgress((event.loaded / event.total) * 100, `Uploading ${Math.round((event.loaded / event.total) * 100)}%`);
+      } else {
+        setUploadProgress(0, "Uploading...", true);
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status === 401) {
+        showLogin();
+        reject(new Error("password required"));
+        return;
+      }
+      try {
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, payload: JSON.parse(xhr.responseText || "{}") });
+      } catch (err) {
+        reject(err);
+      }
+    });
+    xhr.addEventListener("error", () => reject(new Error("Upload failed.")));
+    xhr.send(formData);
+  });
+}
+
+async function uploadFiles(fileListLike) {
+  const files = Array.from(fileListLike || []);
+  if (!files.length) return;
+  const body = new FormData();
+  files.forEach((file) => body.append("files", file, file.name));
+  setUploadProgress(0, `Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
+  const { ok, payload } = await uploadWithProgress(body);
+  if (ok && payload.ok) {
+    setUploadProgress(100, "Upload complete.");
+    state.highlightPaths = payload.saved || [];
+    await loadFiles();
+    location.hash = "#/explorer";
+    showView();
+    const highlighted = fileList.querySelector(".file-card.highlight");
+    if (highlighted) highlighted.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    window.setTimeout(() => {
+      state.highlightPaths = [];
+      document.querySelectorAll(".file-card.highlight").forEach((card) => card.classList.remove("highlight"));
+    }, 4000);
+    uploadProgress.hidden = true;
+  } else {
+    setUploadProgress(0, payload.message || "Upload failed.");
+  }
+}
+
+function showLogin() {
+  loginScreen.hidden = false;
+  appShell.hidden = true;
+}
+
+function showApp() {
+  loginScreen.hidden = true;
+  appShell.hidden = false;
+  showView();
+}
+
+async function boot() {
+  const session = await fetch("/api/session", { credentials: "same-origin" }).then((res) => res.json());
+  if (session.auth_required && !session.authenticated) {
+    showLogin();
+    return;
+  }
+  showApp();
+  await Promise.all([loadFiles(), loadSettings()]);
+  connectEvents();
+}
+
+function connectEvents() {
+  const source = new EventSource("/api/events");
+  source.addEventListener("files", () => loadFiles().catch(() => {}));
+  source.addEventListener("settings", () => {
+    loadSettings().catch(() => {});
+    loadFiles().catch(() => {});
+  });
+}
+
+document.getElementById("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = document.getElementById("login-password").value;
+  const error = document.getElementById("login-error");
+  const response = await fetch("/api/login", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!response.ok) {
+    error.hidden = false;
+    error.textContent = "That password did not match.";
+    return;
+  }
+  error.hidden = true;
+  await boot();
+});
+
+document.getElementById("settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const amount = Number(document.getElementById("timer-amount").value);
+  const unit = Number(document.getElementById("timer-unit").value);
+  const body = {
+    timer_enabled: document.getElementById("timer-enabled").checked,
+    timer_seconds: Math.max(1, Math.round(amount * unit)),
+    delete_mode: document.querySelector("input[name='delete-mode']:checked").value,
+    password: document.getElementById("settings-password").value,
+    clear_password: document.getElementById("clear-password").checked,
+    temp_dir: state.tempDir,
+  };
+  const response = await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
+  const payload = await response.json();
+  settingsStatus.textContent = payload.timer_seconds ? "Settings saved." : (payload.message || "Could not save settings.");
+  document.getElementById("settings-password").value = "";
+  document.getElementById("clear-password").checked = false;
+  if (payload.temp_dir) {
+    state.tempDir = payload.temp_dir;
+    document.getElementById("meta-folder").textContent = payload.temp_dir;
+  }
+  await loadFiles();
+});
+
+const folderDialog = document.getElementById("folder-dialog");
+const folderList = document.getElementById("folder-list");
+const folderCurrent = document.getElementById("folder-current");
+const folderStatus = document.getElementById("folder-status");
+let browsePath = "";
+
+async function loadFolderListing(path) {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  const response = await api(`/api/folders${query}`);
+  const payload = await response.json();
+  if (!response.ok) {
+    folderStatus.textContent = payload.message || "Could not open that folder.";
+    return;
+  }
+  browsePath = payload.path || "";
+  folderCurrent.textContent = browsePath || "Choose a drive or root folder";
+  folderList.innerHTML = "";
+  folderStatus.textContent = payload.entries.length ? "" : "No folders here.";
+  for (const entry of payload.entries) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = entry.name;
+    button.addEventListener("click", () => loadFolderListing(entry.path).catch((err) => {
+      folderStatus.textContent = err.message;
+    }));
+    item.append(button);
+    folderList.append(item);
+  }
+  document.getElementById("folder-select").disabled = !browsePath;
+}
+
+document.getElementById("browse-folder").addEventListener("click", async () => {
+  folderStatus.textContent = "";
+  folderDialog.showModal();
+  await loadFolderListing(state.tempDir || "");
+});
+
+document.getElementById("folder-up").addEventListener("click", async () => {
+  if (!browsePath) return;
+  const response = await api(`/api/folders?path=${encodeURIComponent(browsePath)}`);
+  const payload = await response.json();
+  await loadFolderListing(payload.parent || "");
+});
+
+document.getElementById("folder-roots").addEventListener("click", () => {
+  loadFolderListing("").catch((err) => {
+    folderStatus.textContent = err.message;
+  });
+});
+
+document.getElementById("folder-select").addEventListener("click", () => {
+  if (!browsePath) return;
+  state.tempDir = browsePath;
+  document.getElementById("meta-folder").textContent = browsePath;
+  folderDialog.close();
+  settingsStatus.textContent = "Folder selected. Save settings to apply it.";
+});
+
+const dropzone = document.getElementById("dropzone");
+const fileInput = document.getElementById("file-input");
+dropzone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  dropzone.classList.add("dragover");
+});
+dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+dropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dropzone.classList.remove("dragover");
+  uploadFiles(event.dataTransfer.files).catch((err) => {
+    setUploadProgress(0, err.message);
+  });
+});
+dropzone.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    fileInput.click();
+  }
+});
+fileInput.addEventListener("change", () => {
+  uploadFiles(fileInput.files).catch((err) => {
+    setUploadProgress(0, err.message);
+  });
+  fileInput.value = "";
+});
+
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+});
+
+window.addEventListener("hashchange", showView);
+setInterval(tickCountdowns, 1000);
+boot().catch(() => showLogin());
+if (!location.hash) location.hash = "#/explorer";

@@ -1,0 +1,13 @@
+/target
+/temp
+/data
+.env
+settings.config
+*.pdb
+
+
+# Added by cargo
+#
+# already existing elements were commented out
+
+#/target
