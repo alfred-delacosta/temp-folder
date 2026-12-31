@@ -1,0 +1,14 @@
+/target
+/temp
+/data
+.env
+settings.config
+*.pdb
+/assets/logo-drafts
+
+
+# Added by cargo
+#
+# already existing elements were commented out
+
+#/target

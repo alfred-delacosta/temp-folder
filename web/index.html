@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en" class="wa-theme-default">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Explorer · Temp Folder</title>
+    <meta name="theme-color" content="#f4fcfb" />
+    <meta name="application-name" content="Temp Folder" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Temp Folder" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="msapplication-TileColor" content="#f4fcfb" />
+    <meta name="msapplication-TileImage" content="/icons/mstile-150x150.png" />
+    <meta name="msapplication-config" content="/browserconfig.xml" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("temp-folder-theme");
+          var dark = stored === "dark" || (stored !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.classList.toggle("wa-dark", dark);
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        } catch (error) {}
+      })();
+    </script>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180x180.png" />
+    <link rel="apple-touch-icon" sizes="167x167" href="/icons/apple-touch-icon-167x167.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/icons/apple-touch-icon-152x152.png" />
+    <link rel="apple-touch-icon" sizes="120x120" href="/icons/apple-touch-icon-120x120.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="stylesheet" href="/vendor/webawesome/styles/webawesome.css" />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/vendor/webawesome/webawesome.loader.js"></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div id="login-screen" class="login-screen" hidden>
+      <form id="login-form" class="login-card">
+        <img class="login-logo" src="/icons/icon-192.png" alt="" width="72" height="72" />
+        <p class="eyebrow">Temp Folder</p>
+        <h1 id="login-title">Sign in</h1>
+        <p id="login-copy">This folder is protected. Enter the password to continue.</p>
+        <div id="login-fields">
+          <label for="login-password">Password</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            aria-describedby="login-error"
+          />
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </div>
+        <p id="login-error" class="error-text" role="alert" hidden></p>
+      </form>
+    </div>
+
+    <div id="app-shell" class="app-shell" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-mark" src="/icons/icon-192.png" alt="" width="36" height="36" />
+          <div>
+            <p class="eyebrow">Temp Folder</p>
+            <strong>File hold</strong>
+          </div>
+        </div>
+        <nav class="top-nav" aria-label="Primary">
+          <a href="#/upload" data-nav="upload">Upload</a>
+          <a href="#/explorer" data-nav="explorer">Explorer</a>
+          <a href="#/settings" data-nav="settings">Settings</a>
+        </nav>
+        <button
+          id="theme-toggle"
+          class="btn btn-ghost"
+          type="button"
+          aria-pressed="false"
+          aria-label="Switch to dark theme"
+        >
+          Dark
+        </button>
+      </header>
+
+      <main id="main" tabindex="-1">
+        <section id="view-upload" class="view" hidden>
+          <div class="view-head">
+            <h1 id="upload-title" tabindex="-1">Upload</h1>
+            <p>Drop files here or choose them. They land in the temp folder and start their timer.</p>
+          </div>
+          <div id="dropzone" class="dropzone">
+            <p class="dropzone-title">Drop files to add them</p>
+            <p>or</p>
+            <label class="btn btn-primary" for="file-input">Choose files</label>
+            <input id="file-input" type="file" multiple hidden />
+          </div>
+          <div id="upload-progress" class="upload-progress" hidden>
+            <div
+              id="upload-progressbar"
+              class="progress-track"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+              aria-labelledby="upload-status"
+            >
+              <div id="upload-progress-fill" class="progress-fill"></div>
+            </div>
+            <p id="upload-status" class="status-text" role="status"></p>
+          </div>
+        </section>
+
+        <section id="view-explorer" class="view" hidden>
+          <div class="view-head">
+            <h1 id="explorer-title" tabindex="-1">Explorer</h1>
+            <p>Files added here or copied into the folder show up automatically.</p>
+          </div>
+          <p id="explorer-status" class="status-text" role="status"></p>
+          <div id="file-empty" class="empty-state" hidden>
+            <h2>No files yet</h2>
+            <p>Upload a file or copy one into the temp folder.</p>
+            <a class="btn btn-primary" href="#/upload">Go to upload</a>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </section>
+
+        <section id="view-settings" class="view" hidden>
+          <div class="view-head">
+            <h1 id="settings-title" tabindex="-1">Settings</h1>
+            <p>The timer applies to every file from the time it entered the folder.</p>
+          </div>
+          <form id="settings-form" class="settings-form">
+            <label class="switch-row">
+              <input id="timer-enabled" type="checkbox" />
+              <span>Delete files after a timer</span>
+            </label>
+            <div class="timer-row">
+              <div class="field">
+                <label for="timer-amount">Timer length</label>
+                <input id="timer-amount" type="number" min="1" step="1" value="24" />
+              </div>
+              <div class="field">
+                <label for="timer-unit">Timer unit</label>
+                <select id="timer-unit">
+                  <option value="60">Minutes</option>
+                  <option value="3600" selected>Hours</option>
+                  <option value="86400">Days</option>
+                </select>
+              </div>
+            </div>
+            <fieldset>
+              <legend>Deletion type</legend>
+              <label><input type="radio" name="delete-mode" value="trash" checked /> Move to system trash</label>
+              <label><input type="radio" name="delete-mode" value="permanent" /> Delete permanently</label>
+            </fieldset>
+            <label for="settings-password">Password</label>
+            <input id="settings-password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current password" />
+            <label class="switch-row">
+              <input id="clear-password" type="checkbox" />
+              <span>Clear the password and leave the app open</span>
+            </label>
+            <p id="folder-label" class="field-label">Temp folder</p>
+            <div class="folder-row">
+              <p id="meta-folder" class="folder-path" aria-labelledby="folder-label"></p>
+              <button id="browse-folder" class="btn" type="button" aria-describedby="meta-folder">Browse</button>
+            </div>
+            <dl class="meta-list">
+              <div><dt>Host</dt><dd id="meta-host"></dd></div>
+              <div><dt>Port</dt><dd id="meta-port"></dd></div>
+            </dl>
+            <button class="btn btn-primary" type="submit">Save settings</button>
+            <p id="settings-status" class="status-text" role="status"></p>
+          </form>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p id="copyright"></p>
+      </footer>
+
+      <nav class="bottom-nav" aria-label="Primary">
+        <a href="#/upload" data-nav="upload">Upload</a>
+        <a href="#/explorer" data-nav="explorer">Explorer</a>
+        <a href="#/settings" data-nav="settings">Settings</a>
+      </nav>
+    </div>
+
+    <dialog id="folder-dialog" aria-labelledby="folder-dialog-title">
+      <form method="dialog" class="dialog-card folder-browser">
+        <h2 id="folder-dialog-title">Choose a folder</h2>
+        <p id="folder-current" class="folder-path"></p>
+        <div class="dialog-actions">
+          <button id="folder-up" class="btn btn-ghost" type="button">Up</button>
+          <button id="folder-roots" class="btn btn-ghost" type="button">Drives</button>
+        </div>
+        <ul id="folder-list" class="folder-list"></ul>
+        <p id="folder-status" class="status-text" role="status"></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel">Cancel</button>
+          <button id="folder-select" class="btn btn-primary" type="button">Use this folder</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title">
+      <form method="dialog" class="dialog-card">
+        <h2 id="confirm-dialog-title">Delete permanently?</h2>
+        <p>This file will be removed and cannot be restored from the trash.</p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel">Cancel</button>
+          <button class="btn btn-danger" value="confirm">Delete</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
